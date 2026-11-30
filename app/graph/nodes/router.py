@@ -93,9 +93,9 @@ _KEYWORD_RULES: list[tuple[list[str], str, float]] = [
         "order_status",
         0.95,
     ),
-    (["cancel my order", "cancel order", "cancel the order"], "cancel_order", 0.92),
+    (["cancel my order", "cancel order", "cancel the order", "cancel it", "cancel this", "cancel that"], "cancel_order", 0.92),
     (["cancel my subscription", "cancel subscription"], "cancel_order", 0.92),
-    (["refund", "money back", "return my", "return the"], "refund", 0.88),
+    (["refund", "money back", "return my", "return the", "refund it", "return it"], "refund", 0.88),
 ]
 
 FAQ_INDICATORS = [
@@ -308,9 +308,15 @@ def router_node(state: AgentState) -> dict:
     result: RouterOutput = structured_llm.invoke(
         [
             {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
-            {"role": "system", "content": "context:\n" + context_prefix}
-            if context_prefix
-            else {"role": "system", "content": "context:\n<none>"},
+            {
+                "role": "system",
+                "content": (
+                    "context (use only to interpret the current message; "
+                    "do not re-classify earlier requests):\n" + context_prefix
+                )
+                if context_prefix
+                else "context:\n<none>",
+            },
             {"role": "user", "content": user_content},
         ]
     )  # type: ignore

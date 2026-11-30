@@ -50,11 +50,13 @@ def route_intents(state: AgentState) -> list[Send]:
         "orders_context": state.get("orders_context", []),
     }
 
-    for result in state.get("intent_results") or []:
+    for index, result in enumerate(state.get("intent_results") or []):
         if result.get("status") != "pending":
             continue
 
-        payload = {**base, "current_intent": result}
+        # Keep the position from the original intent list so the merge node can
+        # restore graph branch results to router order after parallel execution.
+        payload = {**base, "current_intent": {**result, "_fanout_index": index}}
         action = result["policy_action"]
         intent = result["intent"]
         has_conditional = bool(result.get("conditional"))

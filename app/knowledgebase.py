@@ -133,21 +133,64 @@ def index_document(
     model = get_embedding_model()
     embeddings = list(model.embed(chunks))
 
+    rows: list[Chunk] = []
     for chunk_index, (chunk_text, embedding_values) in enumerate(
         zip(chunks, embeddings)
     ):
-        db.add(
-            Chunk(
-                tenant_id=tenant_id,
-                source_document_id=source_document_id,
-                chunk_index=chunk_index,
-                content=chunk_text,
-                embedding=_normalize_embedding(embedding_values),
-            )
+        row = Chunk(
+            tenant_id=tenant_id,
+            source_document_id=source_document_id,
+            chunk_index=chunk_index,
+            content=chunk_text,
+            embedding=_normalize_embedding(embedding_values),
         )
+        db.add(row)
+        rows.append(row)
 
-    db.commit()
+    from app import pinecone_store
+
+    if not pinecone_store.is_enabled():
+        db.commit()
+        return len(chunks)
+
+    _index_rows_in_pinecone(db, tenant_id, rows, pinecone_store)
     return len(chunks)
+
+
+def _index_rows_in_pinecone(db: Session, tenant_id: UUID, rows: list[Chunk], pinecone_store) -> None:
+    # Postgres stays the system of record. Flush first so chunk ids exist and the
+    # unique constraint is checked before anything reaches Pinecone; commit only
+    # after Pinecone accepted the upsert. Either failure leaves neither store
+    # holding a partial copy (best-effort compensating delete in Pinecone).
+    db.flush()
+    chunk_ids = [row.id for row in rows]
+    try:
+        lsn = pinecone_store.upsert_chunks(tenant_id, rows)
+        receipt = pinecone_store.WriteReceipt.from_chunks(rows, lsn)
+    except Exception:
+        db.rollback()
+        _compensate_pinecone(pinecone_store, tenant_id, chunk_ids)
+        raise
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        _compensate_pinecone(pinecone_store, tenant_id, chunk_ids)
+        raise
+    # Keep read-after-write behaviour of the pgvector path: wait (bounded) until
+    # the new chunks are searchable. On timeout the ingest still succeeds.
+    if pinecone_store.settings.pinecone_visibility_timeout > 0:
+        pinecone_store.wait_until_visible(tenant_id, receipt)
+
+
+def _compensate_pinecone(pinecone_store, tenant_id: UUID, chunk_ids: list[int]) -> None:
+    try:
+        pinecone_store.delete_chunks(tenant_id, chunk_ids)
+    except Exception:
+        pinecone_store.logger.exception(
+            "Could not remove Pinecone records %s for tenant %s after a failed ingest; "
+            "run scripts.pinecone_backfill --prune to reconcile", chunk_ids, tenant_id,
+        )
 
 
 def ingest_document(
@@ -166,6 +209,14 @@ def search_similar_chunks(
 ) -> list[Chunk]:
     if not question or not question.strip():
         return []
+
+    from app import pinecone_store
+
+    if pinecone_store.is_enabled():
+        # With EMBEDDING_PROVIDER=pinecone, Pinecone embeds the question itself.
+        query_embedding = None if pinecone_store.integrated_embedding() else embed_text(question)
+        hits = pinecone_store.semantic_search(tenant_id, question, query_embedding, limit)
+        return [hit.chunk for hit in hits]
 
     query_embedding = embed_text(question)
     stmt = (

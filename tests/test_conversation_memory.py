@@ -24,7 +24,13 @@ class TestConversationStore:
 
     def test_empty_snapshot(self):
         snap = self.store.get_snapshot(T, C, CONV)
-        assert snap == {"messages": [], "customer_context": {}, "orders_context": [], "turn_summaries": []}
+        assert snap == {
+            "messages": [],
+            "customer_context": {},
+            "orders_context": [],
+            "turn_summaries": [],
+            "active_order_id": None,
+        }
 
     def test_add_human_message(self):
         self.store.add_human_message(T, C, CONV, "hello")

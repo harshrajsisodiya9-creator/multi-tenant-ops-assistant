@@ -7,6 +7,7 @@ from langsmith import traceable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import pinecone_store
 from app.knowledgebase import embed_text, generate_answer
 from app.models import Chunk
 
@@ -109,6 +110,59 @@ def _bm25_search(
     return results
 
 
+# Pinecone equivalents of _vector_search / _bm25_search (VECTOR_BACKEND=pinecone).
+# Same trace names, same (id, score) output: vector score is cosine distance
+# (1 - Pinecone cosine similarity), as pgvector's cosine_distance returns.
+# The matched chunks are collected into `chunks_out` so no second fetch is needed.
+
+
+@traceable(name="vector_search", run_type="retriever")
+def _pinecone_vector_search(
+    tenant_id: UUID, query_embedding: list[float] | None, limit: int, chunks_out: dict,
+    question: str = "",
+) -> list[tuple[str, float]]:
+    # query_embedding is None when Pinecone embeds the question (EMBEDDING_PROVIDER=pinecone).
+    hits = pinecone_store.semantic_search(tenant_id, question, query_embedding, limit)
+    chunks_out.update({h.id: h.chunk for h in hits})
+    results = [(h.id, 1.0 - h.score) for h in hits]
+
+    _log_trace_metadata({
+        "backend": "pinecone",
+        "embedding_model": pinecone_store.active_embedding_model(),
+        "retrieved_count": len(results),
+        "document_ids": [doc_id for doc_id, _ in results],
+        "similarity_scores": [
+            {"chunk_id": doc_id, "cosine_distance": round(float(dist), 6)}
+            for doc_id, dist in results
+        ],
+    })
+
+    return results
+
+
+@traceable(name="bm25_search", run_type="retriever")
+def _pinecone_bm25_search(
+    tenant_id: UUID, question: str, limit: int, chunks_out: dict
+) -> list[tuple[str, float]]:
+    hits, used_trigram_fallback = pinecone_store.keyword_search(tenant_id, question, limit)
+    chunks_out.update({h.id: h.chunk for h in hits})
+    results = [(h.id, h.score) for h in hits]
+
+    _log_trace_metadata({
+        "backend": "pinecone",
+        "search_query": question,
+        "retrieved_count": len(results),
+        "used_trigram_fallback": used_trigram_fallback,
+        "document_ids": [doc_id for doc_id, _ in results],
+        "bm25_scores": [
+            {"chunk_id": doc_id, "rank": position, "score": round(float(score), 6)}
+            for position, (doc_id, score) in enumerate(results)
+        ],
+    })
+
+    return results
+
+
 @traceable(name="reciprocal_rank_fusion", run_type="chain")
 def _rrf_fuse(
     ranked_lists: list[list[tuple[int, float]]],
@@ -184,22 +238,34 @@ def search_hybrid(
     if not question or not question.strip():
         return []
 
-    query_embedding = embed_text(question)
+    use_pinecone = pinecone_store.is_enabled()
+    hosted_embedding = use_pinecone and pinecone_store.integrated_embedding()
+    query_embedding = None if hosted_embedding else embed_text(question)
 
-    vector_results = _vector_search(db, tenant_id, query_embedding, VECTOR_CANDIDATES)
-    bm25_results = _bm25_search(db, tenant_id, question, BM25_CANDIDATES)
+    if use_pinecone:
+        pinecone_chunks: dict[str, Chunk] = {}
+        vector_results = _pinecone_vector_search(
+            tenant_id, query_embedding, VECTOR_CANDIDATES, pinecone_chunks, question
+        )
+        bm25_results = _pinecone_bm25_search(tenant_id, question, BM25_CANDIDATES, pinecone_chunks)
+    else:
+        vector_results = _vector_search(db, tenant_id, query_embedding, VECTOR_CANDIDATES)
+        bm25_results = _bm25_search(db, tenant_id, question, BM25_CANDIDATES)
 
     fused_ids = _rrf_fuse([vector_results, bm25_results])[:RERANK_POOL]
 
     if not fused_ids:
         return []
 
-    chunks_by_id = {
-        c.id: c
-        for c in db.execute(
-            select(Chunk).where(Chunk.id.in_(fused_ids))
-        ).scalars().all()
-    }
+    if use_pinecone:
+        chunks_by_id = pinecone_chunks
+    else:
+        chunks_by_id = {
+            c.id: c
+            for c in db.execute(
+                select(Chunk).where(Chunk.id.in_(fused_ids))
+            ).scalars().all()
+        }
     pool = [chunks_by_id[cid] for cid in fused_ids if cid in chunks_by_id]
 
     if len(pool) <= limit:

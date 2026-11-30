@@ -22,6 +22,7 @@ from app.auth import (
     mint_token,
 )
 from app.config import setting
+from app.console_api import router as console_router
 from app.database import get_db
 from app.graph.builder import build_graph
 from app.hybrid_search import answer_question
@@ -32,6 +33,7 @@ app = FastAPI()
 app.add_middleware(
     CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
 )
+app.include_router(console_router)
 agent_graph = build_graph()
 
 _THREAD_OWNERS: dict[str, tuple[str, str]] = {}
@@ -249,9 +251,10 @@ def agent_endpoint(
     }
 
     if response_phase == "partial":
+        # "index" is the position in intent_results, which is what /agent/resume decisions refer to.
         escalations = [
-            r
-            for r in (state.get("intent_results") or [])
+            {**r, "index": i}
+            for i, r in enumerate(state.get("intent_results") or [])
             if r.get("status") == "awaiting_human"
         ]
         result["status"] = "interrupted"
@@ -305,5 +308,27 @@ if setting.app_env in ("dev", "test"):
             payload.customer_id,
             role=payload.role,
             expires_minutes=payload.expires_minutes,
+        )
+        return {"token": token}
+
+elif setting.console_demo_enabled:
+    _DEMO_TOKEN_MAX_MINUTES = 60
+
+    @app.post("/dev/token")
+    def demo_mint_token(
+        payload: MintTokenRequest,
+        tenant: Tenant = Depends(get_current_tenant),
+    ):
+        """Console token minting outside dev/test: the caller must hold the tenant's API key."""
+        if str(tenant.id) != payload.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="API key does not belong to this tenant",
+            )
+        token = mint_token(
+            str(tenant.id),
+            payload.customer_id,
+            role=payload.role,
+            expires_minutes=min(payload.expires_minutes, _DEMO_TOKEN_MAX_MINUTES),
         )
         return {"token": token}

@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+import logging
+
 from app.graph.agent_factory import get_react_agent
 from app.graph.conversation_store import conversation_store
 from app.graph.data_access import get_order_scoped
 from app.graph.state import AgentState
+
+logger = logging.getLogger(__name__)
+
+
+def _failed_branch_result(state: AgentState) -> dict:
+    """Return a branch-local failure while allowing sibling sends to finish."""
+    result = dict(state.get("current_intent") or {})
+    result["domain_result"] = (
+        "I couldn't process this part of your request. Please try again."
+    )
+    result["status"] = "failed"
+    return {"processed_results": [result]}
 
 
 def _execute_order_status(tenant_id: str, customer_id: str, entities: dict) -> str:
@@ -71,8 +85,6 @@ def _run_react_agent(
     entities: dict,
     constraints: dict,
     user_message: str,
-    *,
-    conversation_history: list[dict] | None = None,
 ) -> dict:
     run_react_agent = get_react_agent()
     order_id = entities.get("order_id", "")
@@ -87,7 +99,6 @@ def _run_react_agent(
             user_message=user_message,
             intent=intent,
             constraints=constraints,
-            conversation_history=conversation_history,
         )
     else:
         agent_result = run_react_agent(
@@ -110,6 +121,7 @@ def _build_block_context(reason_code: str, entities: dict) -> str:
         "SUBSCRIPTION_MIN_COMMITMENT": "You are still within the minimum commitment period for this subscription.",
         "OUT_OF_SCOPE": "This request is outside the scope of our support system.",
         "TENANT_INACTIVE": "This service is currently unavailable.",
+        "POLICY_CHECK_FAILED": "I couldn't verify this request against our policy right now. Please try again.",
     }
     return messages.get(reason_code, f"This request cannot be processed ({reason_code}).")
 
@@ -198,7 +210,6 @@ def lookup_agent_node(state: AgentState) -> dict:
     agent_out = _run_react_agent(
         tenant_id, customer_id, result["intent"],
         entities, constraints, user_message,
-        conversation_history=state.get("conversation_history"),
     )
     result["tool_calls"] = agent_out.get("tool_calls", [])
 
@@ -228,46 +239,68 @@ def lookup_agent_node(state: AgentState) -> dict:
 def knowledge_lookup_node(state: AgentState) -> dict:
     """Read-only RAG lookup: answers FAQs and complaints via hybrid search."""
     result = dict(state["current_intent"])
-    tenant_id = state["tenant_id"]
-    user_message = state["user_message"]
+    try:
+        tenant_id = state["tenant_id"]
+        user_message = state["user_message"]
 
-    result["domain_result"] = _execute_faq(tenant_id, user_message)
-    result["status"] = "fulfilled"
-    return {"processed_results": [result]}
+        result["domain_result"] = _execute_faq(tenant_id, user_message)
+        result["status"] = "fulfilled"
+        return {"processed_results": [result]}
+    except Exception:
+        logger.exception("Knowledge lookup failed for intent '%s'", result.get("intent", "unknown"))
+        return _failed_branch_result(state)
 
 
 def quick_resolver_node(state: AgentState) -> dict:
     """Fast read-only resolver: status lookups, canned responses, blocks, and clarifications."""
     result = dict(state["current_intent"])
-    tenant_id = state["tenant_id"]
-    customer_id = state.get("customer_id")
-    entities = result.get("entities", {})
-    constraints = result.get("constraints", {})
-    action = result["policy_action"]
-    intent = result["intent"]
+    try:
+        tenant_id = state["tenant_id"]
+        customer_id = state.get("customer_id")
+        entities = result.get("entities", {})
+        constraints = result.get("constraints", {})
+        action = result["policy_action"]
+        intent = result["intent"]
 
-    if action == "allow":
-        if intent in CONVERSATIONAL_INTENTS:
-            result["domain_result"] = CONVERSATIONAL_RESPONSES[intent]
-        elif intent == "order_status":
-            result["domain_result"] = _execute_order_status(
-                tenant_id, customer_id or "", entities,
+        if action == "allow":
+            if intent in CONVERSATIONAL_INTENTS:
+                result["domain_result"] = CONVERSATIONAL_RESPONSES[intent]
+            elif intent == "order_status":
+                result["domain_result"] = _execute_order_status(
+                    tenant_id, customer_id or "", entities,
+                )
+            else:
+                logger.error("No quick resolver registered for allowed intent '%s'", intent)
+                result["domain_result"] = (
+                    "I couldn't process this request. Please try again."
+                )
+                result["status"] = "failed"
+                return {"processed_results": [result]}
+            result["status"] = "fulfilled"
+
+        elif action == "block":
+            result["domain_result"] = _build_block_context(result["reason_code"], entities)
+            result["status"] = (
+                "failed" if result["reason_code"] == "POLICY_CHECK_FAILED" else "blocked"
             )
-        result["status"] = "fulfilled"
 
-    elif action == "block":
-        result["domain_result"] = _build_block_context(result["reason_code"], entities)
-        result["status"] = "blocked"
+        elif action == "escalate":
+            result["domain_result"] = _build_escalation_context(result["reason_code"], entities)
+            result["status"] = "awaiting_human"
 
-    elif action == "escalate":
-        result["domain_result"] = _build_escalation_context(result["reason_code"], entities)
-        result["status"] = "awaiting_human"
+        elif action == "clarify":
+            result["domain_result"] = _build_clarify_context(result["reason_code"], constraints)
+            result["status"] = "needs_clarification"
 
-    elif action == "clarify":
-        result["domain_result"] = _build_clarify_context(result["reason_code"], constraints)
-        result["status"] = "needs_clarification"
+        else:
+            logger.error("Unknown policy action '%s' for intent '%s'", action, intent)
+            result["domain_result"] = "I couldn't process this request. Please try again."
+            result["status"] = "failed"
 
-    return {"processed_results": [result]}
+        return {"processed_results": [result]}
+    except Exception:
+        logger.exception("Quick resolver failed for intent '%s'", result.get("intent", "unknown"))
+        return _failed_branch_result(state)
 
 
 def bail_executor_node(state: AgentState) -> dict:
@@ -310,12 +343,59 @@ def bail_executor_node(state: AgentState) -> dict:
 def merge_results_node(state: AgentState) -> dict:
     """Combines parallel processed_results into intent_results, computes routing flags."""
     processed = state.get("processed_results") or []
-    has_tool_calls = any(r.get("tool_calls") for r in processed)
-    has_escalations = any(r.get("status") == "awaiting_human" for r in processed)
+    original = list(state.get("intent_results") or [])
+
+    # Send branches carry their original list position. Replace only those
+    # pending slots so resolved entries are preserved and branch completion
+    # order cannot reorder the customer's intents.
+    indexed = [
+        r for r in processed
+        if isinstance(r.get("_fanout_index"), int)
+        and not isinstance(r.get("_fanout_index"), bool)
+    ]
+    if indexed and original:
+        merged = [dict(result) for result in original]
+        unindexed = []
+        for result in processed:
+            index = result.get("_fanout_index")
+            if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(merged):
+                merged[index] = {
+                    key: value for key, value in result.items()
+                    if key != "_fanout_index"
+                }
+            else:
+                unindexed.append({
+                    key: value for key, value in result.items()
+                    if key != "_fanout_index"
+                })
+        merged.extend(unindexed)
+    elif indexed:
+        # Defensive fallback for direct calls that provide indexed branch
+        # results without the original intent list.
+        merged = [
+            {key: value for key, value in result.items() if key != "_fanout_index"}
+            for result in sorted(
+                processed,
+                key=lambda item: (
+                    0 if isinstance(item.get("_fanout_index"), int)
+                    and not isinstance(item.get("_fanout_index"), bool) else 1,
+                    item.get("_fanout_index")
+                    if isinstance(item.get("_fanout_index"), int)
+                    and not isinstance(item.get("_fanout_index"), bool) else 0,
+                ),
+            )
+        ]
+    else:
+        # Keep direct node callers and legacy states working when there are no
+        # Send indices to correlate against the original list.
+        merged = [dict(result) for result in processed]
+
+    has_tool_calls = any(r.get("tool_calls") for r in merged)
+    has_escalations = any(r.get("status") == "awaiting_human" for r in merged)
     response_phase = "partial" if has_escalations else "complete"
 
     return {
-        "intent_results": processed,
+        "intent_results": merged,
         "response_phase": response_phase,
         "has_tool_calls": has_tool_calls,
     }

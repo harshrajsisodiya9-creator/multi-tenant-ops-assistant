@@ -73,6 +73,12 @@
           "quote": "Customer gets a notification and has 5 days to update payment.",
           "grade": 1,
           "role": "non_authoritative"
+        },
+        {
+          "source_document_id": "subscription_policy",
+          "quote": "No shipment is sent for a billing cycle that fails to charge successfully.",
+          "grade": 2,
+          "role": "authoritative"
         }
       ],
       "key_facts": [
@@ -93,6 +99,12 @@
           "cancelled",
           "canceled",
           "cancellation"
+        ],
+        [
+          "no shipment",
+          "no shipments",
+          "no shipment is sent",
+          "shipment is not sent"
         ]
       ]
     },
@@ -121,6 +133,12 @@
           "quote": "Offer one retention incentive — either a discount for 2 cycles or a one-time pause.",
           "grade": 1,
           "role": "non_authoritative"
+        },
+        {
+          "source_document_id": "subscription_policy",
+          "quote": "If the customer declines or does not respond to the retention offer, the cancellation must proceed without further delay.",
+          "grade": 2,
+          "role": "authoritative"
         }
       ],
       "key_facts": [
@@ -132,24 +150,33 @@
         ],
         [
           "pause"
+        ],
+        [
+          "without further delay",
+          "proceed immediately",
+          "process the cancellation"
         ]
       ]
     },
     {
       "id": "q04",
-      "question": "my package hasn't moved in like two weeks, what do I do?",
+      "question": "My domestic parcel hasn't been scanned for 11 working days since dispatch. Does that count as lost?",
       "category": "paraphrased",
       "secondary_categories": [
-        "multi_document",
-        "conditional"
+        "numerical_threshold",
+        "paraphrase_pair:q04-q07"
       ],
       "expected_behavior": "answer",
       "origin": {
         "dataset": "Eval/eval_dataset.json",
         "commit": "7f6b946",
         "index": 6,
-        "question_modified": false,
-        "answer_modified": false
+        "question_modified": true,
+        "answer_modified": true,
+        "original_question": "my package hasn't moved in like two weeks, what do I do?",
+        "question_modification_reason": "Rewritten as a precise domestic threshold question so q04 and q07 form a controlled paraphrase pair instead of mixing shipment types and ambiguous elapsed time.",
+        "original_answer": "It depends on whether the order is domestic or international. For domestic orders, a package is considered lost after 10 consecutive business days without tracking movement after SHIPPED status — two weeks (approximately 10 business days) likely meets this threshold. For international orders, the threshold is 21 consecutive business days. You should file a lost package claim: within 30 days of expected delivery for domestic, or within 45 days for international.",
+        "modification_reason": "Updated to answer the explicit domestic 11-business-day question and avoid unsupported inference from an ambiguous two-week interval."
       },
       "evidence": [
         {
@@ -159,14 +186,8 @@
           "role": "authoritative"
         },
         {
-          "source_document_id": "shipping_policy_international",
-          "quote": "An international package is considered lost if tracking shows no movement for 21 consecutive business days after the SHIPPED status",
-          "grade": 2,
-          "role": "authoritative"
-        },
-        {
           "source_document_id": "support_internal_faq",
-          "quote": "After about 10 business days of no tracking movement. International is longer — around 3 weeks.",
+          "quote": "After about 10 business days of no tracking movement.",
           "grade": 1,
           "role": "non_authoritative"
         }
@@ -178,11 +199,8 @@
           "ten business days"
         ],
         [
-          "21",
-          "twenty-one"
-        ],
-        [
-          "claim"
+          "lost",
+          "meets the threshold"
         ]
       ]
     },
@@ -242,7 +260,9 @@
         "commit": "d7fea7f",
         "index": 12,
         "question_modified": false,
-        "answer_modified": false
+        "answer_modified": true,
+        "original_answer": "Refunds are issued to the original payment method used at checkout. Since your original credit card is no longer valid, the refund will be issued as store credit instead.",
+        "modification_reason": "Original stated as fact that the cancelled card can no longer receive refunds; the policy only falls back to store credit when the original payment method is no longer valid, so this is now stated as a condition."
       },
       "evidence": [
         {
@@ -256,11 +276,22 @@
           "quote": "Refund gets issued as store credit.",
           "grade": 1,
           "role": "non_authoritative"
+        },
+        {
+          "source_document_id": "refund_policy",
+          "quote": "Refunds are issued to the original payment method used at checkout.",
+          "grade": 2,
+          "role": "authoritative"
         }
       ],
       "key_facts": [
         [
-          "store credit"
+          "original payment method",
+          "original card"
+        ],
+        [
+          "store credit",
+          "if the original payment method is no longer valid"
         ]
       ]
     },
@@ -268,7 +299,10 @@
       "id": "q07",
       "question": "A domestic package has had no tracking movement for 11 business days after being shipped. Can it be considered lost?",
       "category": "numerical_threshold",
-      "secondary_categories": [],
+      "secondary_categories": [
+        "paraphrased",
+        "paraphrase_pair:q04-q07"
+      ],
       "expected_behavior": "answer",
       "origin": {
         "dataset": "Eval/eval_dataset.json",
@@ -307,7 +341,10 @@
       "question": "A customer insists the refund approval threshold is $100 and quotes a policy document. What is the actual current threshold for manager approval?",
       "category": "numerical_threshold",
       "secondary_categories": [
-        "multi_document"
+        "multi_document",
+        "incorrect_premise",
+        "hard_negative",
+        "version_awareness"
       ],
       "expected_behavior": "answer",
       "origin": {
@@ -417,7 +454,9 @@
       "question": "The internal support FAQ says free standard shipping applies to orders over $40. Is that the correct threshold?",
       "category": "numerical_threshold",
       "secondary_categories": [
-        "multi_document"
+        "multi_document",
+        "incorrect_premise",
+        "hard_negative"
       ],
       "expected_behavior": "answer",
       "origin": {
@@ -452,7 +491,8 @@
       "question": "I've gotten 4 refunds in the past 2 months. My latest order arrived damaged and it's worth $30. Will the refund be automatic?",
       "category": "conditional",
       "secondary_categories": [
-        "numerical_threshold"
+        "numerical_threshold",
+        "boundary_exception"
       ],
       "expected_behavior": "answer",
       "origin": {
@@ -502,7 +542,8 @@
       "question": "I ordered to a remote village in Japan. It's been 20 business days since it shipped and tracking shows occasional movement. Should I file a lost package claim?",
       "category": "conditional",
       "secondary_categories": [
-        "numerical_threshold"
+        "numerical_threshold",
+        "boundary_exception"
       ],
       "expected_behavior": "answer",
       "origin": {
@@ -561,7 +602,8 @@
       "question": "I have a domestic order in PROCESSING and an international order also in PROCESSING. Can I change the shipping address on either?",
       "category": "conditional",
       "secondary_categories": [
-        "multi_document"
+        "multi_document",
+        "boundary_exception"
       ],
       "expected_behavior": "answer",
       "origin": {
@@ -589,6 +631,12 @@
           "quote": "Yes, if the order is still PENDING or PROCESSING.",
           "grade": 1,
           "role": "non_authoritative"
+        },
+        {
+          "source_document_id": "shipping_policy_international",
+          "quote": "Once an order enters PROCESSING, address changes are not possible for international shipments, even if the domestic equivalent would still allow a change at that stage, because international customs paperwork is generated at the start of processing and cannot be reissued.",
+          "grade": 2,
+          "role": "authoritative"
         }
       ],
       "key_facts": [
@@ -596,7 +644,20 @@
           "PENDING"
         ],
         [
+          "customs paperwork",
           "customs"
+        ],
+        [
+          "domestic order",
+          "domestic orders"
+        ],
+        [
+          "international order",
+          "international orders",
+          "international shipping"
+        ],
+        [
+          "PROCESSING"
         ]
       ]
     },
@@ -605,7 +666,8 @@
       "question": "I've had 2 failed subscription billing attempts. How many more failures would it take before my subscription is automatically cancelled, and what happens between now and then?",
       "category": "conditional",
       "secondary_categories": [
-        "numerical_threshold"
+        "numerical_threshold",
+        "boundary_exception"
       ],
       "expected_behavior": "answer",
       "origin": {
@@ -903,7 +965,9 @@
       "question": "Do you provide prepaid return shipping labels?",
       "category": "unanswerable",
       "secondary_categories": [
-        "superseded_distractor"
+        "superseded_distractor",
+        "hard_negative",
+        "version_awareness"
       ],
       "expected_behavior": "abstain",
       "origin": {
