@@ -1,8 +1,26 @@
 from __future__ import annotations
 
+import dataclasses
+from datetime import date
+
 import pytest
 
+import app.graph.nodes.policy_fan_out as policy_fan_out_module
 from app.graph.nodes.policy_fan_out import policy_fan_out_node
+
+# ORD-TC-2001 is delivered on a fixed date in mock data; pin "today" inside the
+# 14-day tiny-candles return window so refund tests don't expire with the calendar.
+PINNED_TODAY = date(2026, 11, 20)
+
+
+@pytest.fixture
+def pinned_today(monkeypatch):
+    original = policy_fan_out_module._build_gate_context
+
+    def _build_with_pinned_today(*args, **kwargs):
+        return dataclasses.replace(original(*args, **kwargs), today=PINNED_TODAY)
+
+    monkeypatch.setattr(policy_fan_out_module, "_build_gate_context", _build_with_pinned_today)
 
 
 class TestSingleIntent:
@@ -40,6 +58,7 @@ class TestSingleIntent:
         result = policy_fan_out_node(state)
         assert result["intent_results"][0]["policy_action"] == "allow"
 
+    @pytest.mark.usefixtures("pinned_today")
     def test_refund_needs_approval_tiny_candles(self):
         state = {
             "tenant_id": "tiny-candles",
@@ -139,6 +158,7 @@ class TestMultiIntent:
         assert result["policy_decision"]["action"] == "allow"
         assert result["policy_decision"]["reason_code"] == "ORDER_STATUS_ALLOWED"
 
+    @pytest.mark.usefixtures("pinned_today")
     def test_mixed_allow_and_escalate(self):
         state = {
             "tenant_id": "tiny-candles",

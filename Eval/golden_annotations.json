@@ -260,7 +260,9 @@
         "commit": "d7fea7f",
         "index": 12,
         "question_modified": false,
-        "answer_modified": false
+        "answer_modified": true,
+        "original_answer": "Refunds are issued to the original payment method used at checkout. Since your original credit card is no longer valid, the refund will be issued as store credit instead.",
+        "modification_reason": "Original stated as fact that the cancelled card can no longer receive refunds; the policy only falls back to store credit when the original payment method is no longer valid, so this is now stated as a condition."
       },
       "evidence": [
         {
@@ -651,7 +653,8 @@
         ],
         [
           "international order",
-          "international orders"
+          "international orders",
+          "international shipping"
         ],
         [
           "PROCESSING"
