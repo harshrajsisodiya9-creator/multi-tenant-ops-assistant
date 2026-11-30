@@ -7,7 +7,13 @@ MAX_HISTORY = 10
 MAX_TURN_SUMMARIES = 20
 
 def _new_entry() -> dict:
-    return {"messages": [], "customer_context": {}, "orders_context": [], "turn_summaries": []}
+    return {
+        "messages": [],
+        "customer_context": {},
+        "orders_context": [],
+        "turn_summaries": [],
+        "active_order_id": None,
+    }
 
 
 class ConversationStore:
@@ -65,6 +71,14 @@ class ConversationStore:
                 else:
                     entry["orders_context"].append(order)
                     existing_ids.add(oid)
+
+    def set_active_order(
+        self, tenant_id: str, customer_id: str, conversation_id: str, order_id: str | None,
+    ) -> None:
+        key = self._key(tenant_id, customer_id, conversation_id)
+        with self._lock:
+            entry = self._store.setdefault(key, _new_entry())
+            entry["active_order_id"] = order_id
 
     def add_turn_summary(
         self, tenant_id: str, customer_id: str, conversation_id: str, summaries: list[dict],

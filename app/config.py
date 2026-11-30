@@ -18,6 +18,13 @@ class Setting(BaseSettings):
     gemini_model: str = "gemini-3.5-flash-lite"
     app_env: str = "dev"
     agent_mode: str = "mock"
+    # Exposes the web console's /dev/* routes outside dev/test. In prod, /dev/token
+    # then requires the tenant's X-API-Key and only mints tokens for that tenant.
+    console_demo_enabled: bool = False
+
+    @property
+    def console_routes_enabled(self) -> bool:
+        return self.app_env in ("dev", "test") or self.console_demo_enabled
 
 
 def _check_factory_guard(s: Setting) -> None:

@@ -6,6 +6,7 @@ from langchain_groq import ChatGroq
 
 from app.config import setting
 from app.graph.conversation_store import conversation_store
+from app.graph.policy_gate import ORDER_INTENTS
 from app.graph.state import AgentState
 
 RESPONSE_SYSTEM_PROMPT = """\
@@ -49,6 +50,10 @@ def _format_turn_summaries(turn_summaries: list[dict]) -> str:
         return ""
     lines = []
     for s in turn_summaries:
+        # Only completed outcomes belong in the "do not repeat" context.
+        # Failed attempts and unresolved requests may need to be retried or answered.
+        if s.get("status") not in {"fulfilled", "blocked"}:
+            continue
         oid = s.get("order_id", "")
         part = f"{s['intent']}"
         if oid:
@@ -59,6 +64,8 @@ def _format_turn_summaries(turn_summaries: list[dict]) -> str:
             part += f" — {reason}"
         part += ")"
         lines.append(f"- {part}")
+    if not lines:
+        return ""
     return "Previously resolved (DO NOT repeat):\n" + "\n".join(lines)
 
 
@@ -106,11 +113,7 @@ def response_agent_node(state: AgentState) -> dict:
     )
 
     user_message = state.get("user_message", "")
-    prior_context = _format_turn_summaries(state.get("turn_summaries") or [])
-
     user_content = f"Customer message: {user_message}\n\nIntent results:\n{results_summary}"
-    if prior_context:
-        user_content = f"{prior_context}\n\n{user_content}"
 
     llm = ChatGroq(
         model=setting.groq_model,
@@ -141,5 +144,45 @@ def response_agent_node(state: AgentState) -> dict:
             conversation_id,
             _build_turn_summary(results_for_llm),
         )
+        _update_active_order(tenant_id, customer_id, conversation_id, results_for_llm)
 
     return {"response": response.content}
+
+
+# Statuses where the customer has seen this order discussed, so "it" can refer
+# to it next turn. A blocked refund still makes "ok, cancel it then" meaningful.
+ACTIVE_ORDER_STATUSES = {"fulfilled", "blocked", "awaiting_human", "needs_clarification"}
+
+
+def _turn_order_ids(results: list[dict]) -> list[str]:
+    """Distinct order IDs this turn's order intents were about, in first-seen order."""
+    seen: dict[str, str] = {}
+    for result in results:
+        if result.get("intent") not in ORDER_INTENTS:
+            continue
+        if result.get("status") not in ACTIVE_ORDER_STATUSES:
+            continue
+        order_id = (result.get("entities") or {}).get("order_id")
+        if order_id:
+            seen.setdefault(str(order_id).upper(), str(order_id))
+    return list(seen.values())
+
+
+def _update_active_order(
+    tenant_id: str, customer_id: str, conversation_id: str, results: list[dict],
+) -> None:
+    """Track which order a follow-up like "cancel it" refers to.
+
+    One order this turn -> it becomes the active order.
+    Several orders -> clear it, so "it" triggers a clarification instead of
+    silently picking one. No orders (e.g. "thanks") -> keep the previous one.
+    """
+    order_ids = _turn_order_ids(results)
+    if len(order_ids) == 1:
+        conversation_store.set_active_order(
+            tenant_id, customer_id, conversation_id, order_ids[0],
+        )
+    elif len(order_ids) > 1:
+        conversation_store.set_active_order(
+            tenant_id, customer_id, conversation_id, None,
+        )

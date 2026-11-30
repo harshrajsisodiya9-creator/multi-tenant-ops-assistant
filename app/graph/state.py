@@ -21,6 +21,7 @@ class AgentState(TypedDict, total=False):
     conversation_history: list[dict]
     customer_context: dict
     orders_context: list[dict]
+    active_order_id: str | None
     turn_summaries: list[dict]
     router_output: dict | None
     policy_decision: dict | None

@@ -19,6 +19,7 @@ def before_router_node(state: AgentState) -> dict:
         "conversation_history": snapshot["messages"],
         "customer_context": snapshot["customer_context"],
         "orders_context": snapshot["orders_context"],
+        "active_order_id": snapshot.get("active_order_id"),
         "turn_summaries": snapshot.get("turn_summaries", []),
         # Clear the previous turn's execution state. HITL resumes via Command skip this node.
         "processed_results": None,

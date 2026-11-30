@@ -143,3 +143,12 @@ After the first baseline run, the deterministic answer checks were fixed (markdo
 stripping, contractions in the abstention detector, question numbers counted as
 grounded). The q02 and q16 key-fact synonym lists were also widened. Retrieval labels
 were not changed. The annotations hash in each report shows which version produced it.
+
+## Running against the Pinecone backend
+
+The runner is backend-agnostic: `VECTOR_BACKEND=pinecone python -m Eval.run_rag_eval ...`
+evaluates the same pipeline with first-stage retrieval served from Pinecone. The evidence
+corpus is still read from Postgres, which remains the chunk system of record. The report does
+not record the backend, so pass `--output` with the backend in the file name. For a
+deterministic retrieval-only A/B without LLM calls, use
+`python -m scripts.compare_retrieval_backends`. See `docs/PINECONE_MIGRATION.md`.
