@@ -1,12 +1,26 @@
 from __future__ import annotations
 
+import logging
 import re
 
+from groq import BadRequestError
 from langchain_groq import ChatGroq
 
 from app.config import setting
 from app.graph.schemas import RouterOutput
 from app.graph.state import AgentState
+
+logger = logging.getLogger(__name__)
+
+
+def _is_tool_use_failed(exc: BadRequestError) -> bool:
+    """True when Groq rejected the model's tool call for not matching the schema."""
+    body = exc.body
+    if isinstance(body, dict):
+        error = body.get("error", body)
+        if isinstance(error, dict) and error.get("code") == "tool_use_failed":
+            return True
+    return "tool_use_failed" in str(exc)
 
 ESCALATION_KEYWORDS = [
     "chargeback",
@@ -305,21 +319,29 @@ def router_node(state: AgentState) -> dict:
     context_prefix = _build_context_prefix(state)
     user_content = f"Current message: {message}"
 
-    result: RouterOutput = structured_llm.invoke(
-        [
-            {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
-            {
-                "role": "system",
-                "content": (
-                    "context (use only to interpret the current message; "
-                    "do not re-classify earlier requests):\n" + context_prefix
-                )
-                if context_prefix
-                else "context:\n<none>",
-            },
-            {"role": "user", "content": user_content},
-        ]
-    )  # type: ignore
+    messages = [
+        {"role": "system", "content": ROUTER_SYSTEM_PROMPT},
+        {
+            "role": "system",
+            "content": (
+                "context (use only to interpret the current message; "
+                "do not re-classify earlier requests):\n" + context_prefix
+            )
+            if context_prefix
+            else "context:\n<none>",
+        },
+        {"role": "user", "content": user_content},
+    ]
+
+    try:
+        result: RouterOutput = structured_llm.invoke(messages)  # type: ignore
+    except BadRequestError as exc:
+        # The model's output is not deterministic, so one retry usually produces a
+        # tool call that passes Groq's schema check. A second failure propagates.
+        if not _is_tool_use_failed(exc):
+            raise
+        logger.warning("Router tool call failed Groq schema validation; retrying once")
+        result = structured_llm.invoke(messages)  # type: ignore
 
     if entities.get("order_id") and not result.entities.get("order_id"):
         result.entities["order_id"] = entities["order_id"]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator
 
 INTENT_TYPES = Literal[
     "faq",
@@ -50,19 +50,51 @@ class ConditionalAction(BaseModel):
     condition: Condition
 
 
+# The router's LLM sometimes emits null for "nothing here", and Groq validates tool-call
+# arguments against the JSON schema server-side. These fields therefore accept null in
+# the published schema, and a before-validator turns null into the empty value, so the
+# Python types stay non-optional and callers never see None.
+def _nullable_in_schema(*fields: str):
+    def mark(schema: dict, _model: type) -> None:
+        for name in fields:
+            prop = schema["properties"][name]
+            default = prop.pop("default", None)
+            schema["properties"][name] = {"anyOf": [prop, {"type": "null"}], "default": default}
+
+    return mark
+
+
+def _null_to_empty(value, info: ValidationInfo):
+    if value is None:
+        return [] if info.field_name in ("escalation_signals", "sub_intents") else {}
+    return value
+
+
 class SubIntent(BaseModel):
+    model_config = ConfigDict(json_schema_extra=_nullable_in_schema("entities"))
+
     intent: INTENT_TYPES
     entities: dict = {}
     confidence: float
 
+    coerce_null = field_validator("entities", mode="before")(_null_to_empty)
+
 
 class RouterOutput(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra=_nullable_in_schema("entities", "escalation_signals", "sub_intents")
+    )
+
     intent: INTENT_TYPES
     entities: dict = {}
     confidence: float
     escalation_signals: list[str] = []
     sub_intents: list[SubIntent] = []
     conditional: ConditionalAction | None = None
+
+    coerce_null = field_validator(
+        "entities", "escalation_signals", "sub_intents", mode="before"
+    )(_null_to_empty)
 
 
 class PolicyDecision(BaseModel):
